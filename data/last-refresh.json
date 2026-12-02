@@ -1,26 +1,26 @@
 {
-  "at": "2026-12-02T15:25:05.693Z",
-  "durationSeconds": 0.646,
-  "selectedBytes": 3758544,
-  "candidateBytes": 14126,
-  "sha256": "0304ccea204d7163a32821d7b312a47ec27f56b3e4886faa65b34bae91fc2036",
+  "at": "2026-12-02T18:32:40.814Z",
+  "durationSeconds": 2.885,
+  "selectedBytes": 4390436,
+  "candidateBytes": 14493,
+  "sha256": "a620d49250286b77a91f0ec1e98f211aa14e3268e1c75a667cbed73439e8d4ed",
   "entries": 16,
   "source": {
     "model": "NOAA GFS",
-    "url": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261202/06/atmos/gfs.t06z.pgrb2.0p25.f009",
-    "runAt": "2026-12-02T06:00:00Z",
+    "url": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261202/12/atmos/gfs.t12z.pgrb2.0p25.f006",
+    "runAt": "2026-12-02T12:00:00Z",
     "sourceGridDegrees": 0.25,
     "sampling": "bilinear; no elevation downscaling",
-    "forecastHour": 9,
+    "forecastHour": 6,
     "rainWindowHours": [
-      6,
-      9
+      3,
+      6
     ],
-    "rainMethod": "native-three-hour",
-    "earlierRainUrl": null,
-    "selectedBytes": 3758544
+    "rainMethod": "difference-0-6-minus-0-3",
+    "earlierRainUrl": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261202/12/atmos/gfs.t12z.pgrb2.0p25.f003",
+    "selectedBytes": 4390436
   },
-  "validAt": "2026-12-02T15:00:00Z",
+  "validAt": "2026-12-02T18:00:00Z",
   "deployed": false,
   "cloudJob": false
 }
