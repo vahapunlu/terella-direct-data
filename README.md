@@ -66,3 +66,16 @@ alert. Operational failures are never deduplicated. Tests, clocks, scientific
 acceptance, and account-wide GitHub notification settings are unchanged. Checkout
 uses the latest main after the existing concurrency lock, so queued jobs compare
 against the previous job's published state and do not overwrite newer reports.
+
+### Recoverable ERA5 normal calendar
+
+The daily renewal job prioritizes the current date, then walks a leap-year
+calendar. It fetches up to eight missing monthly batches within 40 minutes.
+Validated samples are checkpointed after each group and retained from
+2005-12-27 to 2026-01-05, including the edges of the 2006–2025 baseline.
+Only complete 220-day windows for every sample site enter normalCalendar.
+The active day is cross-checked against build_normal before replacement.
+The bias fit and independent audit have separate 30 and 20 minute budgets.
+No threshold is relaxed. On timeouts the runner still has time to save progress.
+The initial 35 complete days were recovered from validated samples in this
+repository's cache history, checking common site keys and overlapping values.

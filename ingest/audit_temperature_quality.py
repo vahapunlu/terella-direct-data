@@ -126,9 +126,11 @@ def main():
     args=p.parse_args(); root=args.root.resolve(); sys.path.insert(0,str(root/'ingest'))
     target=date.fromisoformat(args.target_day)
     from refresh_climate_support import atomic_json
+    from annual_normals import budget, BudgetExpired
     try:
-        result=make_report(root,target,args.fetch)
-    except Exception as error:
+        with budget(20 * 60):
+            result=make_report(root,target,args.fetch)
+    except (Exception, BudgetExpired) as error:
         # No exception text/traceback: HTTP objects may contain credentials.
         result={'schema':1,'checkedAt':datetime.now(timezone.utc).isoformat(),
                 'targetDay':str(target),'status':'incomplete','failureType':type(error).__name__,

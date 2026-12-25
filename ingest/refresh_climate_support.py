@@ -13,6 +13,7 @@ import sys
 
 import numpy as np
 from era5_daily import sample_daily
+from annual_normals import calendar, compile_calendar, missing_batches, budget, BudgetExpired
 from build_temperature_bias import fit
 from credentials import read_key
 from verify_temperature_bias import evaluate
@@ -201,7 +202,7 @@ class SampleStore:
         return self.vector(self.value['gfs'][str(day)]).tolist()
 
     def prune(self, target):
-        wanted = {str(d) for y in YEARS for d in normal_days(target, y)}
+        wanted = {str(d) for _, days in calendar(target, YEARS, normal_days) for d in days}
         for kind in ['era5', 'gfs']:
             self.value[kind] = {d: row for d, row in self.value[kind].items()
                                 if 0 <= (target - date.fromisoformat(d)).days <= 30
@@ -224,19 +225,46 @@ def main():
         return
     manifest = read('sample-sites.json')
     samples = SampleStore(ROOT, manifest)
+    # Checkpoint each validated month, even if a later download stalls.
+    plan_days = list(calendar(target, YEARS, normal_days))
+    batches = missing_batches(plan_days, samples.value['era5'])
+    try:
+        with budget(40 * 60):
+            for batch in batches[:8]:
+                samples.era5(batch)
+    except (Exception, BudgetExpired) as exc:
+        print('ERA5 calendar paused:', type(exc).__name__, flush=True)
+    annual = compile_calendar(plan_days, samples)
+    samples.value['normalCalendar'] = {'years': YEARS, 'windowDays': 5, 'meansC': annual}
+    atomic_json(samples.path, samples.value)
+    print('Validated annual normal days:', len(annual), '/ 366', flush=True)
+
+    def today_normal():
+        key = target.strftime('%m-%d')
+        if key not in annual:
+            raise ValueError('Calendar day not yet complete')
+        # Keep the original checks and source fields. This path uses cache only.
+        value = build_normal(target, manifest, samples.era5)
+        if not np.allclose(annual[key], value['meansC'], atol=1e-6, rtol=0):
+            raise ValueError('Annual normal disagrees with original estimator')
+        value['meansC'] = annual[key]
+        return value
+
     failures = []
     report = {'schema': 1, 'checkedAt': datetime.now(timezone.utc).isoformat(),
               'targetDay': str(target), 'status': 'complete', 'components': {}}
     # Each component is committed only after complete scientific acceptance.
     for name, due, build in [
-        ('era5-normal-candidate.json', selected['normalDue'], lambda: build_normal(target, manifest, samples.era5)),
+        ('era5-normal-candidate.json', selected['normalDue'] or (target.strftime('%m-%d') in annual and selected['normalAgeDays'] != 0), today_normal),
         ('temperature-bias-candidate.json', selected['biasDue'], lambda: build_bias(target, manifest, samples.era5, samples.gfs)),
     ]:
         if due:
             try:
-                atomic_json(ROOT / 'data' / name, build())
+                with budget(30 * 60):
+                    result = build()
+                atomic_json(ROOT / 'data' / name, result)
                 report['components'][name] = {'status': 'renewed'}
-            except Exception as error:
+            except (Exception, BudgetExpired) as error:
                 failures.append(name)
                 report['status'] = 'degraded'
                 report['components'][name] = {
