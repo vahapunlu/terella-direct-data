@@ -2,8 +2,7 @@
 from pathlib import Path
 from datetime import datetime,timezone,timedelta
 import json,os
-import cdsapi
-from credentials import read_key
+from cams_queue import client, download, Deferred
 from build_cams_candidate import convert
 from cams_plan import load_constraints, select_run
 ROOT=Path(__file__).resolve().parents[1]
@@ -40,8 +39,7 @@ def main():
    print('CAMS unchanged; selected cycle already archived');return
  request.update(date=f'{run:%Y-%m-%d}/{run:%Y-%m-%d}',time=[f'{run:%H}:00'],leadtime_hour=[str(step)])
  raw=ROOT/'.cache/ingest/cams-refresh.grib';raw.parent.mkdir(parents=True,exist_ok=True)
- c=cdsapi.Client(url='https://ads.atmosphere.copernicus.eu/api',key=read_key('ads'),timeout=60,retry_max=2,quiet=True,debug=False)
- c.retrieve('cams-global-atmospheric-composition-forecasts',request,str(raw))
+ download(client(), request, raw, now)
  fetched=datetime.now(timezone.utc).isoformat().replace('+00:00','Z')
  result=convert(raw,fetched)
  if datetime.fromisoformat(result['aerosols']['observedAt'])!=valid or datetime.fromisoformat(result['source']['runAt'])!=run or result['source']['forecastHour']!=step:raise ValueError('CAMS returned wrong model run or valid time')
@@ -51,4 +49,11 @@ def main():
  (ROOT/'data/aerosol-candidate.json').write_text(json.dumps(result)+'\n')
  raw.unlink()
  print(json.dumps({'source':'CAMS','validAt':result['aerosols']['observedAt'],'entries':len(archive['entries'])}))
-if __name__=='__main__':main()
+if __name__=='__main__':
+ try:main()
+ except Deferred as error:
+  print(json.dumps({'errorCode':str(error)}))
+  raise SystemExit(1)
+ except Exception as error:
+  print(json.dumps({'failureType':type(error).__name__}))
+  raise SystemExit(1)

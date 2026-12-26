@@ -1,10 +1,11 @@
 const climateCodes=new Set(['seasonal-normal-expired','calibration-expired-or-overlapping']);
+const camsCodes=new Set(['cams-queue-full','cams-queue-pending','cams-queue-backoff']);
 function reason(name,error) {
   // Never publish raw subprocess output: HTTP failures may include credentials.
-  if(name==='climate') {
+  if(name==='climate'||name==='CAMS') {
     try {
-      const code=JSON.parse(String(error.stdout).trim()).errorCode;
-      if(climateCodes.has(code))return code;
+      const code=JSON.parse(String(error.stdout).trim().split(/\r?\n/).at(-1)).errorCode;
+      if((name==='CAMS'?camsCodes:climateCodes).has(code))return code;
     } catch {}
   }
   return 'component-refresh-failed';

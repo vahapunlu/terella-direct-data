@@ -22,3 +22,11 @@ test('all successful components produce a complete report',async()=>{
   const report=await refreshComponents(jobs,async()=>{},async()=>{});
   assert.equal(report.status,'complete');assert.equal(report.bundlePublished,true);
 });
+test('only classified CAMS queue states escape the subprocess',async()=>{
+  const report=await refreshComponents(jobs,async name=>{
+    if(name==='CAMS')throw {stdout:'SECRET\n{"errorCode":"cams-queue-pending"}\n'};
+  },async()=>{});
+  assert.equal(report.components.CAMS.reason,'cams-queue-pending');
+  assert.equal(report.components.CAMS.previousDataRetained,true);
+  assert.ok(!JSON.stringify(report).includes('SECRET'));
+});

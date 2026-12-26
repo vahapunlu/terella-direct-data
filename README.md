@@ -79,3 +79,20 @@ The bias fit and independent audit have separate 30 and 20 minute budgets.
 No threshold is relaxed. On timeouts the runner still has time to save progress.
 The initial 35 complete days were recovered from validated samples in this
 repository's cache history, checking common site keys and overlapping values.
+
+## Copernicus queue recovery
+
+ERA5 now uses ECMWF's official hourly ARCO single-level stores (t2m, 0.25°)
+with the existing CDS credential. See https://confluence.ecmwf.int/pages/viewpage.action?pageId=505390919 .
+Time chunks supply 24 UTC samples for each recent day. Geo chunks supply the
+fixed 2006–2025 climatology including adjoining years for boundary days.
+The south-to-north, -180° origin grid is sampled bilinearly. All historical
+sites are checked against existing daily samples (absolute tolerance 0.02 °C).
+The first pass saves site progress in climate-support-cache.json. A complete
+calendar is reused only for the identical site list and date windows. No
+ERA5 processing requests are queued, and the independent bias gates still apply.
+
+CAMS looks for active or completed ADS work before submitting a single request.
+Pending work is left intact. A recent rejection pauses submissions for four
+hours. The data job reports queue errors separately, without publishing job
+identifiers or credentials. The validated last-good archive retains its date.

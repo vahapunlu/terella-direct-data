@@ -12,10 +12,9 @@ import subprocess
 import sys
 
 import numpy as np
-from era5_daily import sample_daily
-from annual_normals import calendar, compile_calendar, missing_batches, budget, BudgetExpired
+from era5_arco import Arco, advance_calendar
+from annual_normals import calendar, budget, BudgetExpired
 from build_temperature_bias import fit
-from credentials import read_key
 from verify_temperature_bias import evaluate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,12 +76,16 @@ def build_normal(target, manifest, get_era5):
         if rows.shape != (11, len(total)) or not np.isfinite(rows).all():
             raise ValueError('Incomplete seasonal normal year')
         total += rows.sum(axis=0)
+    return normal_record(target, manifest, (total / 220).tolist(), 'derived-era5-single-levels-daily-statistics')
+
+
+def normal_record(target, manifest, means, dataset):
     return {
         'schema': 1, 'status': 'local-candidate-not-production', 'publicationAllowed': False,
         'builtFor': str(target), 'siteKey': manifest['siteKey'],
-        'siteCount': len(total), 'daysPerSite': 220, 'meansC': (total / 220).tolist(),
+        'siteCount': len(means), 'daysPerSite': 220, 'meansC': means,
         'source': {
-            'model': 'Copernicus ERA5', 'dataset': 'derived-era5-single-levels-daily-statistics',
+            'model': 'Copernicus ERA5', 'dataset': dataset,
             'years': YEARS, 'windowDays': 5, 'dailyStatistic': 'mean',
             'hourlyFrequency': 1, 'timeZone': 'UTC', 'sourceGridDegrees': .25,
             'interpolation': 'bilinear',
@@ -153,34 +156,15 @@ class SampleStore:
         return result
 
     def era5(self, days):
-        import cdsapi
-        groups = {}
-        for day in days:
-            if str(day) not in self.value['era5']:
-                groups.setdefault((day.year, day.month), []).append(day)
-        for (year, month), selected in sorted(groups.items()):
-            selected = sorted(set(selected))
-            raw = self.root / f'.cache/ingest/era5-support-{selected[0]}-{selected[-1]}.nc'
-            raw.parent.mkdir(parents=True, exist_ok=True)
-            if not raw.exists():
-                client = cdsapi.Client(url='https://cds.climate.copernicus.eu/api',
-                                      key=read_key('cds'), timeout=60, retry_max=2,
-                                      quiet=True, debug=False)
-                part = raw.with_suffix('.download')
-                client.retrieve('derived-era5-single-levels-daily-statistics', {
-                    'product_type': 'reanalysis', 'variable': ['2m_temperature'],
-                    'year': str(year), 'month': [f'{month:02}'],
-                    'day': [f'{d.day:02}' for d in selected],
-                    'daily_statistic': 'daily_mean', 'time_zone': 'utc+00:00',
-                    'frequency': '1_hourly',
-                }, str(part))
-                os.replace(part, raw)
-            values = sample_daily(raw, [str(d) for d in selected], self.manifest['sites'])
-            for day, row in zip(selected, values):
-                self.value['era5'][str(day)] = self.vector(row).round(6).tolist()
+        for day in sorted(set(days)):
+            if str(day) in self.value['era5']:
+                continue
+            if not hasattr(self, 'hourly'):
+                self.hourly = Arco('time')
+            values = self.hourly.daily(day, self.manifest['sites'])
+            self.value['era5'][str(day)] = self.vector(values).round(6).tolist()
             atomic_json(self.path, self.value)
-            raw.unlink()
-            print(json.dumps({'era5SamplesSaved': len(selected), 'lastDay': str(selected[-1])}), flush=True)
+            print('ERA5 hourly mean saved:', day, flush=True)
         return np.array([self.vector(self.value['era5'][str(day)]) for day in days])
 
     def gfs(self, day):
@@ -203,9 +187,12 @@ class SampleStore:
 
     def prune(self, target):
         wanted = {str(d) for _, days in calendar(target, YEARS, normal_days) for d in days}
+        frozen = self.root / 'data/temperature-validation-plan.json'
+        validation = json.loads(frozen.read_text()) if frozen.exists() else {}
+        keep = set(validation.get('days', [])) | set(validation.get('operationalDays', []))
         for kind in ['era5', 'gfs']:
             self.value[kind] = {d: row for d, row in self.value[kind].items()
-                                if 0 <= (target - date.fromisoformat(d)).days <= 30
+                                if d in keep or 0 <= (target - date.fromisoformat(d)).days <= 30
                                 or (kind == 'era5' and d in wanted)}
         atomic_json(self.path, self.value)
 
@@ -225,34 +212,31 @@ def main():
         return
     manifest = read('sample-sites.json')
     samples = SampleStore(ROOT, manifest)
-    # Checkpoint each validated month, even if a later download stalls.
     plan_days = list(calendar(target, YEARS, normal_days))
-    batches = missing_batches(plan_days, samples.value['era5'])
+    archive_status = 'complete'
     try:
         with budget(40 * 60):
-            for batch in batches[:8]:
-                samples.era5(batch)
+            advance_calendar(samples, plan_days, YEARS, atomic_json)
     except (Exception, BudgetExpired) as exc:
+        archive_status = 'building' if isinstance(exc, BudgetExpired) else 'failed'
         print('ERA5 calendar paused:', type(exc).__name__, flush=True)
-    annual = compile_calendar(plan_days, samples)
-    samples.value['normalCalendar'] = {'years': YEARS, 'windowDays': 5, 'meansC': annual}
+    annual = samples.value.get('normalCalendar', {}).get('meansC', {})
     atomic_json(samples.path, samples.value)
     print('Validated annual normal days:', len(annual), '/ 366', flush=True)
 
     def today_normal():
         key = target.strftime('%m-%d')
-        if key not in annual:
+        if key not in annual or archive_status != 'complete':
             raise ValueError('Calendar day not yet complete')
-        # Keep the original checks and source fields. This path uses cache only.
-        value = build_normal(target, manifest, samples.era5)
-        if not np.allclose(annual[key], value['meansC'], atol=1e-6, rtol=0):
-            raise ValueError('Annual normal disagrees with original estimator')
-        value['meansC'] = annual[key]
-        return value
+        return normal_record(target, manifest, samples.vector(annual[key]).tolist(),
+                             'reanalysis-era5-single-levels (hourly ARCO)')
 
     failures = []
     report = {'schema': 1, 'checkedAt': datetime.now(timezone.utc).isoformat(),
-              'targetDay': str(target), 'status': 'complete', 'components': {}}
+              'targetDay': str(target), 'status': 'complete', 'components': {},
+              'archive': {'status': archive_status, 'calendarDays': len(annual),
+                          'sites': len(manifest['sites']) if archive_status == 'complete'
+                          else len(samples.value.get('arcoProgress', {}).get('sites', []))}}
     # Each component is committed only after complete scientific acceptance.
     for name, due, build in [
         ('era5-normal-candidate.json', selected['normalDue'] or (target.strftime('%m-%d') in annual and selected['normalAgeDays'] != 0), today_normal),
@@ -276,14 +260,16 @@ def main():
                 print(name + ': renewal failed; previous accepted component retained', file=sys.stderr)
         else:
             report['components'][name] = {'status': 'not-due'}
+    if archive_status != 'complete':
+        report['status'] = 'degraded'
     atomic_json(ROOT / 'data/climate-renewal-status.json', report)
     print(json.dumps(report), flush=True)
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
             summary.write('# Climate support renewal\n\n```json\n' + json.dumps(report, indent=2) + '\n```\n')
-    if failures:
-        raise SystemExit(1)
     samples.prune(target)
+    if failures or archive_status == 'failed':
+        raise SystemExit(1)
 
 
 if __name__ == '__main__':
